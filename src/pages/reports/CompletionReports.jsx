@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 
 import ManagerChecklistReport from './ManagerChecklistReport'
 import TemperatureCompletionReport from './TemperatureCompletionReport'
+import OthersCompletionReport from './OthersCompletionReport'
 
 function CompletionReports() {
 
@@ -71,12 +72,21 @@ function CompletionReports() {
           Manager Checklists
         </button>
 
+        <button
+          className={activeReport === 'others' ? 'report-tab active' : 'report-tab'}
+          onClick={() => setActiveReport('others')}
+        >
+          Others
+        </button>
+
       </div>
 
 
       {activeReport === 'temperature'
         ? <TemperatureCompletionReport />
-        : <ManagerChecklistReport />}
+        : activeReport === 'manager'
+          ? <ManagerChecklistReport />
+          : <OthersCompletionReport />}
 
     </main>
   )

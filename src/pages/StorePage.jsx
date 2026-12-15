@@ -51,6 +51,7 @@ function StorePage() {
         .from('task_types')
         .select('*')
         .eq('active', true)
+        .or(`store_id.is.null,store_id.eq.${id}`)
         .order('sort_order')
         .order('name')
 
@@ -68,7 +69,8 @@ function StorePage() {
     const [
       tempResult,
       checklistResult,
-      genericResult
+      genericResult,
+      customResult
     ] = await Promise.all([
 
       supabase
@@ -87,7 +89,9 @@ function StorePage() {
         .from('task_completions')
         .select('task_type_id')
         .eq('store_id', id)
-        .eq('completion_date', selected)
+        .eq('completion_date', selected),
+
+      supabase.from('custom_log_submissions').select('task_type_id').eq('store_id', id).eq('completion_date', selected)
 
     ])
 
@@ -112,6 +116,8 @@ function StorePage() {
     }
 
 
+    if (customResult.error && !isMissingTableError(customResult.error)) { setError(customResult.error.message); setLoading(false); return }
+
     if (
       genericResult.error &&
       !isMissingTableError(genericResult.error)
@@ -132,9 +138,8 @@ function StorePage() {
       completed.add(row.task_type_id)
     }
 
-    for (const row of genericResult.data || []) {
-      completed.add(row.task_type_id)
-    }
+    for (const row of genericResult.data || []) completed.add(row.task_type_id)
+    for (const row of customResult.data || []) completed.add(row.task_type_id)
 
     setCompletionSet(completed)
     setLoading(false)
@@ -143,9 +148,8 @@ function StorePage() {
 
   function getTaskUrl(task, completed) {
 
-    const mode = completed
-      ? 'view'
-      : 'complete'
+    const mode = completed ? 'view' : 'complete'
+    if (task.log_template_id) return `/store/${id}/template/${task.id}/${mode}?date=${encodeURIComponent(selectedDate)}`
 
     return (
       `/store/${id}/` +

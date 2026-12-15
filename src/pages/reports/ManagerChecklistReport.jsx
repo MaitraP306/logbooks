@@ -68,10 +68,6 @@ function ManagerChecklistReport() {
         .from('task_types')
         .select('*')
         .eq('active', true)
-        .neq(
-          'task_type',
-          'temperature'
-        )
         .order('sort_order')
 
     ])
@@ -94,8 +90,13 @@ function ManagerChecklistReport() {
     const loadedStores =
       storesResult.data || []
 
+    // This report covers all non-temperature tasks. In the actual schema,
+    // task_type values include walkthrough, daily_fryer_check_list and
+    // weekly_cleaning; there is no generic 'checklist' value.
     const loadedTasks =
-      tasksResult.data || []
+      (tasksResult.data || []).filter(
+        task => task.task_type !== 'temperature'
+      )
 
 
     setStores(loadedStores)
@@ -161,7 +162,8 @@ function ManagerChecklistReport() {
 
     const [
       checklistResult,
-      genericResult
+      genericResult,
+      customResult
     ] = await Promise.all([
 
       supabase
@@ -178,21 +180,15 @@ function ManagerChecklistReport() {
 
       supabase
         .from('task_completions')
-        .select(
-          'store_id, task_type_id, completion_date'
-        )
-        .gte(
-          'completion_date',
-          from
-        )
-        .lte(
-          'completion_date',
-          to
-        )
-        .in(
-          'store_id',
-          selectedStoreIds
-        )
+        .select('store_id, task_type_id, completion_date')
+        .gte('completion_date', from)
+        .lte('completion_date', to)
+        .in('store_id', selectedStoreIds),
+
+      supabase.from('custom_log_submissions')
+        .select('store_id,task_type_id,completion_date')
+        .gte('completion_date', from).lte('completion_date', to)
+        .in('store_id', selectedStoreIds)
 
     ])
 
@@ -225,6 +221,10 @@ function ManagerChecklistReport() {
     }
 
 
+    if (customResult.error && !isMissingTableError(customResult.error)) {
+      setError(customResult.error.message); setLoading(false); return
+    }
+
     const completionSet =
       new Set()
 
@@ -240,14 +240,16 @@ function ManagerChecklistReport() {
     }
 
 
-    for (
-      const row
-      of genericResult.data || []
-    ) {
-
-      completionSet.add(
-        `${row.store_id}|${row.completion_date}|${row.task_type_id}`
-      )
+    for (const row of genericResult.data || []) completionSet.add(`${row.store_id}|${row.completion_date}|${row.task_type_id}`)
+    for (const row of customResult.data || []) {
+      // loadedTasks already excludes temperature task types. Any matching
+      // active task is therefore a checklist/other task for this report.
+      const task = loadedTasks.find(item => item.id === row.task_type_id)
+      if (task) {
+        completionSet.add(
+          `${row.store_id}|${row.completion_date}|${row.task_type_id}`
+        )
+      }
     }
 
 
@@ -405,26 +407,108 @@ function ManagerChecklistReport() {
 
     try {
       const periodTasks = tasks.filter(task => task.time_period === period)
+
       const records = await Promise.all(periodTasks.map(async task => {
-        const submissionResult = await supabase.from('checklist_submissions').select('*').eq('store_id', row.storeId).eq('task_type_id', task.id).eq('log_date', row.date).order('submitted_at', { ascending: false }).limit(1).maybeSingle()
-        if (submissionResult.error && !isMissingTableError(submissionResult.error)) throw submissionResult.error
-        if (!submissionResult.data) {
-          const completionResult = await supabase.from('task_completions').select('*').eq('store_id', row.storeId).eq('task_type_id', task.id).eq('completion_date', row.date).order('created_at', { ascending: false }).limit(1).maybeSingle()
-          if (completionResult.error && !isMissingTableError(completionResult.error)) throw completionResult.error
-          return { task, submission: null, answers: [], completion: completionResult.data || null }
-        }
-        const answersResult = await supabase.from('checklist_answers').select('*').eq('submission_id', submissionResult.data.id).order('created_at')
-        if (answersResult.error && !isMissingTableError(answersResult.error)) throw answersResult.error
-        const itemsResult = await supabase
-          .from('checklist_items')
+        // Prefer the migrated/custom submission. Legacy rows may still exist,
+        // so checking the legacy table first can hide the migrated responses.
+        const customResult = await supabase
+          .from('custom_log_submissions')
           .select('*')
+          .eq('store_id', row.storeId)
           .eq('task_type_id', task.id)
-          .eq('active', true)
-          .order('sort_order')
-          .order('created_at')
-        if (itemsResult.error && !isMissingTableError(itemsResult.error)) throw itemsResult.error
-        return { task, submission: submissionResult.data, answers: answersResult.data || [], items: itemsResult.data || [], completion: null }
+          .eq('completion_date', row.date)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+
+        if (customResult.error && !isMissingTableError(customResult.error)) {
+          throw customResult.error
+        }
+
+        if (customResult.data) {
+          return {
+            task,
+            submission: null,
+            answers: [],
+            items: [],
+            completion: null,
+            customSubmission: customResult.data
+          }
+        }
+
+        // Fall back to the legacy checklist tables for records not migrated.
+        const submissionResult = await supabase
+          .from('checklist_submissions')
+          .select('*')
+          .eq('store_id', row.storeId)
+          .eq('task_type_id', task.id)
+          .eq('log_date', row.date)
+          .order('submitted_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+
+        if (submissionResult.error && !isMissingTableError(submissionResult.error)) {
+          throw submissionResult.error
+        }
+
+        if (submissionResult.data) {
+          const [answersResult, itemsResult] = await Promise.all([
+            supabase
+              .from('checklist_answers')
+              .select('*')
+              .eq('submission_id', submissionResult.data.id)
+              .order('created_at'),
+            supabase
+              .from('checklist_items')
+              .select('*')
+              .eq('task_type_id', task.id)
+              .eq('active', true)
+              .order('sort_order')
+              .order('created_at')
+          ])
+
+          if (answersResult.error && !isMissingTableError(answersResult.error)) {
+            throw answersResult.error
+          }
+          if (itemsResult.error && !isMissingTableError(itemsResult.error)) {
+            throw itemsResult.error
+          }
+
+          return {
+            task,
+            submission: submissionResult.data,
+            answers: answersResult.data || [],
+            items: itemsResult.data || [],
+            completion: null,
+            customSubmission: null
+          }
+        }
+
+        // Final fallback: completion-only records without entered responses.
+        const completionResult = await supabase
+          .from('task_completions')
+          .select('*')
+          .eq('store_id', row.storeId)
+          .eq('task_type_id', task.id)
+          .eq('completion_date', row.date)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+
+        if (completionResult.error && !isMissingTableError(completionResult.error)) {
+          throw completionResult.error
+        }
+
+        return {
+          task,
+          submission: null,
+          answers: [],
+          items: [],
+          completion: completionResult.data || null,
+          customSubmission: null
+        }
       }))
+
       setSelectedSummary(prev => prev ? { ...prev, records } : prev)
     } catch (error) {
       setSummaryError(error.message || 'Unable to load the entered checklist data.')
@@ -654,10 +738,22 @@ function ManagerChecklistReport() {
             <div className="report-summary-content">
               {summaryLoading && <div className="summary-loading">Loading entered checklist data…</div>}
               {summaryError && <div className="error-box">{summaryError}</div>}
-              {!summaryLoading && !summaryError && selectedSummary.records.map(({ task, submission, answers, items, completion }) => (
+              {!summaryLoading && !summaryError && selectedSummary.records.map(({ task, submission, answers, items, completion, customSubmission }) => (
                 <div className="summary-record" key={task.id}>
-                  <div className="summary-record-header"><div><strong>{task.name}</strong><span>{task.time_period}</span></div><ReportStatus status={submission || completion ? '✓' : 'NC'} /></div>
-                  {submission ? (
+                  <div className="summary-record-header"><div><strong>{task.name}</strong><span>{task.time_period}</span></div><ReportStatus status={customSubmission || submission || completion ? '✓' : 'NC'} /></div>
+                  {customSubmission ? (
+                    <>
+                      <table className="report-table report-summary-table"><tbody>
+                        <tr><th>Completed by</th><td>{customSubmission.completed_by_name || '—'}</td></tr>
+                        <tr><th>Log date</th><td>{formatDate(customSubmission.completion_date)}</td></tr>
+                        <tr><th>Notes</th><td>{customSubmission.notes || '—'}</td></tr>
+                      </tbody></table>
+                      <div className="summary-subheading">Template responses</div>
+                      <div className="report-table-wrapper"><table className="report-table report-summary-table"><thead><tr><th>Field</th><th>Response</th></tr></thead><tbody>
+                        {(customSubmission.schema_snapshot || []).map(field => <tr key={field.id}><td>{field.label}</td><td>{String(customSubmission.responses?.[field.id] ?? '—')}</td></tr>)}
+                      </tbody></table></div>
+                    </>
+                  ) : submission ? (
                     <>
                       <table className="report-table report-summary-table"><tbody>
                         <tr><th>Completed by</th><td>{submission.submitted_by_name || '—'}</td></tr>
