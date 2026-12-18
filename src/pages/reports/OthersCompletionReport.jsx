@@ -8,13 +8,22 @@ export default function OthersCompletionReport() {
   const [storeId, setStoreId] = useState('all')
   const [from, setFrom] = useState(dateRangeDefault())
   const [to, setTo] = useState(getLocalDate())
+  const [tasks, setTasks] = useState([])
+  const [selectedTask, setSelectedTask] = useState('all')
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    supabase.from('stores').select('id,name').eq('active', true).order('name')
-      .then(({ data, error: e }) => { if (e) setError(e.message); else setStores(data || []) })
+    Promise.all([
+      supabase.from('stores').select('id,name').eq('active', true).order('name'),
+      supabase.from('task_types').select('id,name,task_type').eq('active', true).order('name')
+    ]).then(([storesResult, tasksResult]) => {
+      if (storesResult.error) setError(storesResult.error.message)
+      else setStores(storesResult.data || [])
+      if (tasksResult.error) setError(tasksResult.error.message)
+      else setTasks((tasksResult.data || []).filter(task => task.task_type === 'other'))
+    })
   }, [])
 
   async function search() {
@@ -25,9 +34,10 @@ export default function OthersCompletionReport() {
       .gte('completion_date', from).lte('completion_date', to)
       .order('completion_date', { ascending: false })
     if (storeId !== 'all') query = query.eq('store_id', storeId)
+    if (selectedTask !== 'all') query = query.eq('task_type_id', selectedTask)
     const { data, error: e } = await query
     if (e && !isMissingTableError(e)) setError(e.message)
-    else setRows((data || []).filter(row => row.task_types?.task_type !== 'temperature'))
+    else setRows((data || []).filter(row => row.task_types?.task_type === 'other'))
     setLoading(false)
   }
 
@@ -35,6 +45,7 @@ export default function OthersCompletionReport() {
     <div className="admin-section-header"><div><div className="eyebrow">Completion report</div><h2>Other Logs</h2><p>Review completed custom log tasks across stores.</p></div></div>
     <div className="admin-report-filter">
       <div className="form-section"><label>Store</label><select value={storeId} onChange={e => setStoreId(e.target.value)}><option value="all">All Stores</option>{stores.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+      <div className="form-section"><label htmlFor="other-task-select">Log</label><select id="other-task-select" value={selectedTask} onChange={e => setSelectedTask(e.target.value)}><option value="all">All Logs</option>{tasks.map(task => <option key={task.id} value={task.id}>{task.name}</option>)}</select></div>
       <div className="form-section"><label>From</label><input type="date" value={from} onChange={e => setFrom(e.target.value)} /></div>
       <div className="form-section"><label>To</label><input type="date" value={to} onChange={e => setTo(e.target.value)} /></div>
       <button className="submit-button" onClick={search} disabled={loading}>{loading ? 'Searching…' : 'Find Logs'}</button>

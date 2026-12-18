@@ -25,6 +25,7 @@ function AdminTemperatureLogEdit() {
   const [task, setTask] = useState(null)
   const [readings, setReadings] = useState([])
   const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [logDate, setLogDate] = useState('')
@@ -371,6 +372,35 @@ function AdminTemperatureLogEdit() {
           : reading
       )
     )
+  }
+
+
+  async function deleteLog() {
+    if (isNewLog || !logId) return
+    const confirmed = window.confirm('Permanently delete this temperature log and all of its readings? This cannot be undone.')
+    if (!confirmed) return
+
+    setDeleting(true)
+    setError('')
+    try {
+      // Delete child readings first so this works even without an ON DELETE CASCADE FK.
+      const readingsDelete = await supabase
+        .from('temperature_readings')
+        .delete()
+        .eq('temperature_log_id', logId)
+      if (readingsDelete.error) throw readingsDelete.error
+
+      const logDelete = await supabase
+        .from('temperature_logs')
+        .delete()
+        .eq('id', logId)
+      if (logDelete.error) throw logDelete.error
+
+      navigate('/admin', { replace: true })
+    } catch (deleteError) {
+      setError(deleteError.message || 'Unable to delete this temperature log.')
+      setDeleting(false)
+    }
   }
 
   async function save() {
@@ -1024,14 +1054,24 @@ function AdminTemperatureLogEdit() {
             Cancel
           </button>
 
+          {!isNewLog && (
+            <button
+              type="button"
+              className="action-button danger"
+              onClick={deleteLog}
+              disabled={saving || deleting}
+            >
+              {deleting ? 'Deleting…' : 'Delete Log'}
+            </button>
+          )}
+
           <button
+            type="button"
             className="submit-button"
             onClick={save}
-            disabled={saving}
+            disabled={saving || deleting}
           >
-            {saving
-              ? 'Saving...'
-              : 'Save Temperature Log'}
+            {saving ? 'Saving...' : 'Save Temperature Log'}
           </button>
         </div>
       </div>

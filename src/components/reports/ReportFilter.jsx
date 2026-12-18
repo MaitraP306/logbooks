@@ -6,6 +6,9 @@ function ReportFilter({
   setFromDate,
   toDate,
   setToDate,
+  selectedChecklist,
+  setSelectedChecklist,
+  checklistOptions = [],
   onApply,
   loading
 }) {
@@ -49,6 +52,22 @@ function ReportFilter({
 
         </div>
 
+
+        {setSelectedChecklist && (
+          <div className="form-section">
+            <label htmlFor="checklist-select">Checklist</label>
+            <select
+              id="checklist-select"
+              value={selectedChecklist || 'all'}
+              onChange={e => setSelectedChecklist(e.target.value)}
+            >
+              <option value="all">All Checklists</option>
+              {checklistOptions.map(task => (
+                <option key={task.id} value={task.id}>{task.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="form-section">
 

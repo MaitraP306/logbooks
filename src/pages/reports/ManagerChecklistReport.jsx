@@ -17,6 +17,8 @@ function ManagerChecklistReport() {
   const [selectedStore, setSelectedStore] =
     useState('all')
 
+  const [selectedChecklist, setSelectedChecklist] = useState('all')
+
   const [fromDate, setFromDate] =
     useState(dateRangeDefault())
 
@@ -110,7 +112,8 @@ function ManagerChecklistReport() {
       loadedTasks,
       'all',
       fromDate,
-      toDate
+      toDate,
+      ''
     )
   }
 
@@ -120,7 +123,8 @@ function ManagerChecklistReport() {
     loadedTasks = tasks,
     storeFilter = selectedStore,
     from = fromDate,
-    to = toDate
+    to = toDate,
+    checklistFilter = selectedChecklist
   ) {
 
     if (!from || !to) {
@@ -142,6 +146,10 @@ function ManagerChecklistReport() {
     setLoading(true)
     setError('')
 
+
+    const reportTasks = loadedTasks.filter(task =>
+      checklistFilter === 'all' || task.id === checklistFilter
+    )
 
     const selectedStoreIds =
       storeFilter === 'all'
@@ -244,7 +252,7 @@ function ManagerChecklistReport() {
     for (const row of customResult.data || []) {
       // loadedTasks already excludes temperature task types. Any matching
       // active task is therefore a checklist/other task for this report.
-      const task = loadedTasks.find(item => item.id === row.task_type_id)
+      const task = reportTasks.find(item => item.id === row.task_type_id)
       if (task) {
         completionSet.add(
           `${row.store_id}|${row.completion_date}|${row.task_type_id}`
@@ -311,7 +319,7 @@ function ManagerChecklistReport() {
         ) {
 
           const periodTasks =
-            loadedTasks.filter(
+            reportTasks.filter(
               task =>
                 task.time_period ===
                 period
@@ -328,9 +336,11 @@ function ManagerChecklistReport() {
 
 
           periodValues[period] =
-            complete
-              ? '✓'
-              : 'NC'
+            periodTasks.length === 0
+              ? '—'
+              : complete
+                ? '✓'
+                : 'NC'
         }
 
 
@@ -364,8 +374,10 @@ function ManagerChecklistReport() {
   const stats =
     useMemo(() => {
 
-      const total =
-        rows.length * 3
+      const total = rows.reduce(
+        (count, row) => count + ['AM', 'PM', 'EVENING'].filter(period => row[period] !== '—').length,
+        0
+      )
 
       const completed =
         rows.reduce(
@@ -406,7 +418,10 @@ function ManagerChecklistReport() {
     setSummaryError('')
 
     try {
-      const periodTasks = tasks.filter(task => task.time_period === period)
+      const periodTasks = tasks.filter(task =>
+        task.time_period === period &&
+        (selectedChecklist === 'all' || task.id === selectedChecklist)
+      )
 
       const records = await Promise.all(periodTasks.map(async task => {
         // Prefer the migrated/custom submission. Legacy rows may still exist,
@@ -549,9 +564,10 @@ function ManagerChecklistReport() {
         setFromDate={setFromDate}
         toDate={toDate}
         setToDate={setToDate}
-        onApply={() =>
-          loadReport()
-        }
+        selectedChecklist={selectedChecklist}
+        setSelectedChecklist={setSelectedChecklist}
+        checklistOptions={tasks}
+        onApply={() => loadReport(stores, tasks, selectedStore, fromDate, toDate, selectedChecklist)}
         loading={loading}
       />
 

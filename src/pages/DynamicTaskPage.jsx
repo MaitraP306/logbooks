@@ -16,6 +16,7 @@ function DynamicTaskPage() {
   const [date, setDate] = useState(searchParams.get('date') || getLocalDate())
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
   const submissionId = searchParams.get('submissionId')
@@ -76,6 +77,25 @@ function DynamicTaskPage() {
     setSaving(false)
   }
 
+  async function deleteSubmission() {
+    if (mode !== 'edit' || !submissionId) return
+    if (!window.confirm(`Permanently delete this ${task?.name || 'log'} submission? This cannot be undone.`)) return
+    setDeleting(true)
+    setError('')
+    const { error: deleteError } = await supabase
+      .from('custom_log_submissions')
+      .delete()
+      .eq('id', submissionId)
+      .eq('store_id', storeId)
+      .eq('task_type_id', taskId)
+    if (deleteError) {
+      setError(deleteError.message || 'Unable to delete this log.')
+      setDeleting(false)
+      return
+    }
+    navigate('/admin', { replace: true })
+  }
+
   if (loading) return <main className="content"><p>Loading task…</p></main>
   if (error && !task) return <main className="content"><div className="error-box">{error}</div><Link to={`/store/${storeId}`}>Back to store</Link></main>
   if (!task || !store) return null
@@ -101,7 +121,10 @@ function DynamicTaskPage() {
         {fields.length === 0 && <div className="empty-state">This log template has no fields. Ask an administrator to configure its schema.</div>}
       </div>
       <div className="form-section"><label>Overall Notes</label><textarea rows="4" value={notes} onChange={e => setNotes(e.target.value)} disabled={readOnly} /></div>
-      {!readOnly && <button className="submit-button" disabled={saving || fields.length === 0}>{saving ? 'Saving…' : mode === 'edit' ? 'Save Changes' : 'Complete Log'}</button>}
+      {!readOnly && <div className="admin-edit-actions">
+        {mode === 'edit' && submissionId && <button type="button" className="action-button danger" onClick={deleteSubmission} disabled={saving || deleting}>{deleting ? 'Deleting…' : 'Delete Log'}</button>}
+        <button className="submit-button" disabled={saving || deleting || fields.length === 0}>{saving ? 'Saving…' : mode === 'edit' ? 'Save Changes' : 'Complete Log'}</button>
+      </div>}
     </form>
   </main>
 }

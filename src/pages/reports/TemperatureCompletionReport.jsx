@@ -156,90 +156,56 @@ function TemperatureCompletionReport() {
     }
 
 
-    const [
-      checklistResult,
-      genericResult,
-      customResult
-    ] = await Promise.all([
-
+    const [temperatureResult, genericResult, customResult] = await Promise.all([
       supabase
-        .from('checklist_submissions')
-        .select(
-          'store_id, task_type_id, log_date'
-        )
+        .from('temperature_logs')
+        .select('store_id, task_type_id, log_date')
         .gte('log_date', from)
         .lte('log_date', to)
-        .in(
-          'store_id',
-          selectedStoreIds
-        ),
-
+        .in('store_id', selectedStoreIds),
       supabase
         .from('task_completions')
         .select('store_id, task_type_id, completion_date')
         .gte('completion_date', from)
         .lte('completion_date', to)
         .in('store_id', selectedStoreIds),
-
-      supabase.from('custom_log_submissions')
-        .select('store_id,task_type_id,completion_date')
-        .gte('completion_date', from).lte('completion_date', to)
-        .in('store_id', selectedStoreIds)
-
+      supabase
+        .from('custom_log_submissions')
+        .select('store_id, task_type_id, completion_date')
+        .gte('completion_date', from)
+        .lte('completion_date', to)
+        .in('store_id', selectedStoreIds),
     ])
 
-
-    if (
-      checklistResult.error &&
-      !isMissingTableError(
-        checklistResult.error
-      )
-    ) {
-      setError(
-        checklistResult.error.message
-      )
-      setLoading(false)
-      return
+    for (const [label, result] of [
+      ['temperature_logs', temperatureResult],
+      ['task_completions', genericResult],
+      ['custom_log_submissions', customResult],
+    ]) {
+      if (result.error && !isMissingTableError(result.error)) {
+        setError(`${label}: ${result.error.message}`)
+        setLoading(false)
+        return
+      }
     }
 
+    const completionSet = new Set()
+    const temperatureTaskIds = new Set(loadedTasks.map(task => task.id))
 
-    if (
-      genericResult.error &&
-      !isMissingTableError(
-        genericResult.error
-      )
-    ) {
-      setError(
-        genericResult.error.message
-      )
-      setLoading(false)
-      return
+    for (const row of temperatureResult.data || []) {
+      if (temperatureTaskIds.has(row.task_type_id)) {
+        completionSet.add(`${row.store_id}|${row.log_date}|${row.task_type_id}`)
+      }
     }
-
-
-    if (customResult.error && !isMissingTableError(customResult.error)) {
-      setError(customResult.error.message); setLoading(false); return
+    for (const row of genericResult.data || []) {
+      if (temperatureTaskIds.has(row.task_type_id)) {
+        completionSet.add(`${row.store_id}|${row.completion_date}|${row.task_type_id}`)
+      }
     }
-
-    const completionSet =
-      new Set()
-
-
-    for (
-      const row
-      of checklistResult.data || []
-    ) {
-
-      completionSet.add(
-        `${row.store_id}|${row.log_date}|${row.task_type_id}`
-      )
-    }
-
-
-    for (const row of genericResult.data || []) completionSet.add(`${row.store_id}|${row.completion_date}|${row.task_type_id}`)
     for (const row of customResult.data || []) {
-      const task = loadedTasks.find(item => item.id === row.task_type_id)
-      if (task?.task_type === 'temperature') completionSet.add(`${row.store_id}|${row.completion_date}|${row.task_type_id}`)
+      if (temperatureTaskIds.has(row.task_type_id)) {
+        completionSet.add(`${row.store_id}|${row.completion_date}|${row.task_type_id}`)
+      }
     }
 
 
@@ -394,32 +360,42 @@ function TemperatureCompletionReport() {
     setSummaryError('')
 
     try {
-      const periodTasks = tasks.filter(task => task.time_period === period)
+      const periodTasks = tasks.filter(task =>
+        task.time_period === period && (!task.store_id || task.store_id === row.storeId)
+      )
       const records = await Promise.all(periodTasks.map(async task => {
-        const submissionResult = await supabase.from('checklist_submissions').select('*').eq('store_id', row.storeId).eq('task_type_id', task.id).eq('log_date', row.date).order('submitted_at', { ascending: false }).limit(1).maybeSingle()
-        if (submissionResult.error && !isMissingTableError(submissionResult.error)) throw submissionResult.error
-        if (!submissionResult.data) {
-          const completionResult = await supabase.from('task_completions').select('*').eq('store_id', row.storeId).eq('task_type_id', task.id).eq('completion_date', row.date).order('created_at', { ascending: false }).limit(1).maybeSingle()
-          if (completionResult.error && !isMissingTableError(completionResult.error)) throw completionResult.error
-          const customResult = await supabase.from('custom_log_submissions').select('*').eq('store_id', row.storeId).eq('task_type_id', task.id).eq('completion_date', row.date).limit(1).maybeSingle()
-          if (customResult.error && !isMissingTableError(customResult.error)) throw customResult.error
-          return { task, submission: null, answers: [], completion: completionResult.data || null, customSubmission: customResult.data || null }
+        const [legacyResult, customResult, completionResult] = await Promise.all([
+          supabase.from('temperature_logs').select('*')
+            .eq('store_id', row.storeId).eq('task_type_id', task.id)
+            .eq('log_date', row.date).order('submitted_at', { ascending: false }).limit(1).maybeSingle(),
+          supabase.from('custom_log_submissions').select('*')
+            .eq('store_id', row.storeId).eq('task_type_id', task.id)
+            .eq('completion_date', row.date).limit(1).maybeSingle(),
+          supabase.from('task_completions').select('*')
+            .eq('store_id', row.storeId).eq('task_type_id', task.id)
+            .eq('completion_date', row.date).limit(1).maybeSingle(),
+        ])
+        for (const result of [legacyResult, customResult, completionResult]) {
+          if (result.error && !isMissingTableError(result.error)) throw result.error
         }
-        const answersResult = await supabase.from('checklist_answers').select('*').eq('submission_id', submissionResult.data.id).order('created_at')
-        if (answersResult.error && !isMissingTableError(answersResult.error)) throw answersResult.error
-        const itemsResult = await supabase
-          .from('checklist_items')
-          .select('*')
-          .eq('task_type_id', task.id)
-          .eq('active', true)
-          .order('sort_order')
-          .order('created_at')
-        if (itemsResult.error && !isMissingTableError(itemsResult.error)) throw itemsResult.error
-        return { task, submission: submissionResult.data, answers: answersResult.data || [], items: itemsResult.data || [], completion: null }
+        let readings = []
+        if (legacyResult.data) {
+          const readingsResult = await supabase.from('temperature_readings').select('*')
+            .eq('temperature_log_id', legacyResult.data.id).order('created_at')
+          if (readingsResult.error && !isMissingTableError(readingsResult.error)) throw readingsResult.error
+          readings = readingsResult.data || []
+        }
+        return {
+          task,
+          temperatureLog: legacyResult.data || null,
+          readings,
+          customSubmission: customResult.data || null,
+          completion: completionResult.data || null,
+        }
       }))
       setSelectedSummary(prev => prev ? { ...prev, records } : prev)
-    } catch (error) {
-      setSummaryError(error.message || 'Unable to load the entered checklist data.')
+    } catch (loadError) {
+      setSummaryError(loadError.message || 'Unable to load temperature log data.')
     } finally {
       setSummaryLoading(false)
     }
@@ -434,12 +410,11 @@ function TemperatureCompletionReport() {
         <div>
 
           <h2>
-            Manager Checklist Completion
+            Temperature Log Completion
           </h2>
 
           <p>
-            Manager walkthroughs and other
-            checklist tasks are reported here.
+            Temperature submissions are reported here.
           </p>
 
         </div>
@@ -606,8 +581,7 @@ function TemperatureCompletionReport() {
                     colSpan="4"
                     className="empty-table"
                   >
-                    No manager checklist records
-                    found.
+                    No temperature log records found.
                   </td>
 
                 </tr>
@@ -640,15 +614,15 @@ function TemperatureCompletionReport() {
         <div className="report-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSummary(null) }}>
           <section className="report-modal report-modal-wide" role="dialog" aria-modal="true" aria-labelledby="report-summary-title">
             <div className="report-modal-header">
-              <div><div className="eyebrow">Entered data</div><h2 id="report-summary-title">Manager Checklist Details</h2><p className="modal-subtitle">{selectedSummary.storeName} · {formatDate(selectedSummary.date)} · {selectedSummary.period}</p></div>
+              <div><div className="eyebrow">Entered data</div><h2 id="report-summary-title">Temperature Log Details</h2><p className="modal-subtitle">{selectedSummary.storeName} · {formatDate(selectedSummary.date)} · {selectedSummary.period}</p></div>
               <button type="button" className="modal-close" onClick={() => setSelectedSummary(null)} aria-label="Close summary">×</button>
             </div>
             <div className="report-summary-content">
-              {summaryLoading && <div className="summary-loading">Loading entered checklist data…</div>}
+              {summaryLoading && <div className="summary-loading">Loading temperature log data…</div>}
               {summaryError && <div className="error-box">{summaryError}</div>}
-              {!summaryLoading && !summaryError && selectedSummary.records.map(({ task, submission, answers, items, completion, customSubmission }) => (
+              {!summaryLoading && !summaryError && selectedSummary.records.map(({ task, temperatureLog, readings, completion, customSubmission }) => (
                 <div className="summary-record" key={task.id}>
-                  <div className="summary-record-header"><div><strong>{task.name}</strong><span>{task.time_period}</span></div><ReportStatus status={submission || completion ? '✓' : 'NC'} /></div>
+                  <div className="summary-record-header"><div><strong>{task.name}</strong><span>{task.time_period}</span></div><ReportStatus status={temperatureLog || customSubmission || completion ? '✓' : 'NC'} /></div>
                   {customSubmission ? (
                     <>
                       <table className="report-table report-summary-table"><tbody>
@@ -661,20 +635,20 @@ function TemperatureCompletionReport() {
                         {(customSubmission.schema_snapshot || []).map(field => <tr key={field.id}><td>{field.label}</td><td>{String(customSubmission.responses?.[field.id] ?? '—')}</td></tr>)}
                       </tbody></table></div>
                     </>
-                  ) : submission ? (
+                  ) : temperatureLog ? (
                     <>
                       <table className="report-table report-summary-table"><tbody>
-                        <tr><th>Completed by</th><td>{submission.submitted_by_name || '—'}</td></tr>
-                        <tr><th>Log date</th><td>{formatDate(submission.log_date)}</td></tr>
-                        <tr><th>Submitted</th><td>{submission.submitted_at ? new Date(submission.submitted_at).toLocaleString() : '—'}</td></tr>
-                        <tr><th>Notes</th><td>{submission.notes || '—'}</td></tr>
+                        <tr><th>Completed by</th><td>{temperatureLog.submitted_by_name || '—'}</td></tr>
+                        <tr><th>Log date</th><td>{formatDate(temperatureLog.log_date)}</td></tr>
+                        <tr><th>Submitted</th><td>{temperatureLog.submitted_at ? new Date(temperatureLog.submitted_at).toLocaleString() : '—'}</td></tr>
+                        <tr><th>Notes</th><td>{temperatureLog.notes || '—'}</td></tr>
                       </tbody></table>
-                      <div className="summary-subheading">Question responses</div>
-                      <div className="report-table-wrapper"><table className="report-table report-summary-table"><thead><tr><th>Question</th><th>Response</th><th>Notes</th></tr></thead><tbody>
-                        {answers.map(answer => { const item = items.find(current => current.id === answer.checklist_item_id); return <tr key={answer.id}><td>{item?.question || item?.name || 'Question'}</td><td><strong>{answer.answer || '—'}</strong></td><td>{answer.notes || '—'}</td></tr> })}
+                      <div className="summary-subheading">Temperature readings</div>
+                      <div className="report-table-wrapper"><table className="report-table report-summary-table"><thead><tr><th>Item</th><th>Temperature</th><th>Acceptable</th><th>Corrective action</th><th>Notes</th></tr></thead><tbody>
+                        {readings.map(reading => <tr key={reading.id}><td>{reading.item_name}</td><td>{reading.temperature ?? '—'} °{reading.unit || ''}</td><td>{reading.acceptable ? 'Yes' : 'No'}</td><td>{reading.corrective_action || '—'}</td><td>{reading.notes || '—'}</td></tr>)}
                       </tbody></table></div>
                     </>
-                  ) : completion ? <div className="summary-empty">Task completed without a checklist submission record. Completion record: {completion.completion_date || selectedSummary.date || '—'}.</div> : <div className="summary-empty">No data was entered for this task.</div>}
+                  ) : completion ? <div className="summary-empty">Task completed without a temperature log submission record. Completion record: {completion.completion_date || selectedSummary.date || '—'}.</div> : <div className="summary-empty">No data was entered for this temperature task.</div>}
                 </div>
               ))}
             </div>
